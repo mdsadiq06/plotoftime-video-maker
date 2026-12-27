@@ -1,0 +1,7 @@
+.env
+drafts/
+build/
+topics.csv
+*.mp4
+__pycache__/
+.venv/

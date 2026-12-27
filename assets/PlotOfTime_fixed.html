@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PlotOfTime - The 2-Minute Rule</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap"
+      rel="stylesheet"
+    />
+
+    <style>
+      :root {
+        --bg: #101113;
+        --card: #1b1d20;
+        --gold: #e8bd65;
+        --teal: #65c9bd;
+        --coral: #ff786e;
+        --white: #f5f2eb;
+        --muted: #96989d;
+      }
+
+      /* 1080 x 1920 SHORTS CANVAS */
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      body {
+        background: #08090a;
+        color: var(--white);
+        font-family: "Space Grotesk", sans-serif;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        min-height: 100vh;
+      }
+
+      #video {
+        width: 1080px;
+        height: 1920px;
+        position: relative;
+        overflow: hidden;
+        background: var(--bg);
+        transform-origin: top center;
+      }
+
+      /* BRAND HEADER */
+
+      .brand {
+        position: absolute;
+        top: 95px;
+        left: 80px;
+        font-size: 35px;
+        font-weight: 700;
+        letter-spacing: 2px;
+        color: var(--white);
+        z-index: 10;
+      }
+
+      .brand span {
+        color: var(--gold);
+      }
+
+      .series-badge {
+        position: absolute;
+        top: 100px;
+        right: 80px;
+        border: 1px solid rgba(232, 189, 101, 0.5);
+        color: var(--gold);
+        padding: 13px 22px;
+        border-radius: 50px;
+        font-size: 20px;
+        letter-spacing: 2px;
+      }
+
+      /* SCENE SYSTEM */
+
+      .scene {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 150px 100px 230px;
+        opacity: 0;
+        visibility: hidden;
+        transition:
+          opacity 0.7s ease,
+          visibility 0.7s;
+      }
+
+      .scene.active {
+        opacity: 1;
+        visibility: visible;
+      }
+
+      .scene-inner {
+        position: relative;
+        width: 100%;
+        text-align: center;
+        animation: sceneRise 0.8s ease both;
+      }
+
+      @keyframes sceneRise {
+        from {
+          opacity: 0;
+          transform: translateY(45px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      /* TYPOGRAPHY */
+
+      .eyebrow {
+        color: var(--teal);
+        text-transform: uppercase;
+        letter-spacing: 5px;
+        font-size: 25px;
+        font-weight: 600;
+        margin-bottom: 35px;
+      }
+
+      .headline {
+        font-size: 92px;
+        line-height: 1.08;
+        font-weight: 700;
+        letter-spacing: -4px;
+      }
+
+      .gold {
+        color: var(--gold);
+      }
+
+      .teal {
+        color: var(--teal);
+      }
+
+      .coral {
+        color: var(--coral);
+      }
+
+      .serif {
+        font-family: "Instrument Serif", serif;
+        font-style: italic;
+        font-size: 66px;
+        color: var(--gold);
+        margin-top: 35px;
+      }
+
+      .description {
+        color: var(--muted);
+        font-size: 34px;
+        line-height: 1.5;
+        margin-top: 35px;
+      }
+
+      /* SMALL FLIP TEXT - RECOVERED STYLE */
+
+      .flip-tiny {
+        font-family: "Space Grotesk", sans-serif;
+        font-size: 46px;
+        font-weight: 700;
+        color: var(--gold);
+        margin-top: 8px;
+        opacity: 0;
+      }
+
+      .scene.active .flip-tiny {
+        animation: flipIn 0.7s 0.5s ease forwards;
+      }
+
+      @keyframes flipIn {
+        from {
+          opacity: 0;
+          transform: rotateX(-90deg) translateY(20px);
+        }
+        to {
+          opacity: 1;
+          transform: rotateX(0) translateY(0);
+        }
+      }
+
+      /* SCENE 3 - TWO MINUTE RULE */
+
+      .rule-number {
+        font-size: 230px;
+        line-height: 1;
+        font-weight: 700;
+        color: var(--gold);
+        text-shadow: 0 0 70px rgba(232, 189, 101, 0.12);
+      }
+
+      .rule-label {
+        font-size: 57px;
+        font-weight: 600;
+        margin-top: 20px;
+      }
+
+      /* SCENE 4 - PRINCIPLE */
+
+      .principle-card {
+        background: var(--card);
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        padding: 65px 50px;
+        border-radius: 35px;
+        margin-top: 55px;
+      }
+
+      .principle-card p {
+        font-size: 48px;
+        line-height: 1.35;
+      }
+
+      .principle-card strong {
+        color: var(--gold);
+      }
+
+      /* SCENE 5 - EXAMPLES */
+
+      .example {
+        background: var(--card);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 25px;
+        padding: 30px 38px;
+        margin: 22px 0;
+        text-align: left;
+        font-size: 38px;
+        opacity: 0;
+        transform: translateX(-35px);
+      }
+
+      .scene.active .example {
+        animation: exampleIn 0.6s ease forwards;
+      }
+
+      .scene.active .example:nth-child(2) {
+        animation-delay: 0.2s;
+      }
+
+      .scene.active .example:nth-child(3) {
+        animation-delay: 0.4s;
+      }
+
+      .scene.active .example:nth-child(4) {
+        animation-delay: 0.6s;
+      }
+
+      @keyframes exampleIn {
+        to {
+          opacity: 1;
+          transform: translateX(0);
+        }
+      }
+
+      .example-icon {
+        color: var(--teal);
+        margin-right: 20px;
+      }
+
+      /* SCENE 6 - FRICTION WALL
+   Recovered original design values */
+
+      #friction-card {
+        width: 100%;
+        padding: 50px 44px;
+        border-radius: 34px;
+        background: var(--card);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        margin-top: 26px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      }
+
+      #friction-title {
+        font-family: "Space Grotesk", sans-serif;
+        font-size: 62px;
+        font-weight: 700;
+        line-height: 1.08;
+        margin-bottom: 18px;
+      }
+
+      #friction-sub {
+        font-family: "Instrument Serif", serif;
+        font-style: italic;
+        font-size: 43px;
+        color: var(--gold);
+      }
+
+      /* SCENE 7 - CLOSING */
+
+      .closing-title {
+        font-size: 105px;
+        line-height: 1.05;
+        font-weight: 700;
+        letter-spacing: -5px;
+      }
+
+      .closing-line {
+        height: 5px;
+        width: 180px;
+        background: var(--gold);
+        margin: 55px auto;
+        border-radius: 5px;
+      }
+
+      .closing-brand {
+        font-size: 43px;
+        letter-spacing: 4px;
+        font-weight: 700;
+      }
+
+      .closing-brand span {
+        color: var(--gold);
+      }
+
+      /* CAPTION SYSTEM */
+
+      #caption-area {
+        position: absolute;
+        bottom: 230px;
+        left: 100px;
+        right: 100px;
+        min-height: 115px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        z-index: 20;
+      }
+
+      #caption {
+        display: inline-block;
+        max-width: 880px;
+        padding: 18px 30px;
+        border-radius: 16px;
+        background: rgba(10, 11, 13, 0.88);
+        color: var(--white);
+        font-size: 36px;
+        font-weight: 600;
+        line-height: 1.3;
+        text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+        opacity: 0;
+        transform: translateY(15px);
+        transition:
+          opacity 0.25s ease,
+          transform 0.25s ease;
+      }
+
+      #caption.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      /* PROGRESS BAR */
+
+      #progress-track {
+        position: absolute;
+        bottom: 105px;
+        left: 100px;
+        right: 100px;
+        height: 5px;
+        background: rgba(255, 255, 255, 0.12);
+        border-radius: 5px;
+        overflow: hidden;
+      }
+
+      #progress {
+        width: 0;
+        height: 100%;
+        background: var(--gold);
+      }
+
+      /* SUBTLE BACKGROUND DETAIL */
+
+      .background-glow {
+        position: absolute;
+        width: 650px;
+        height: 650px;
+        border-radius: 50%;
+        background: rgba(101, 201, 189, 0.045);
+        filter: blur(100px);
+        top: 550px;
+        left: 200px;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+
+  <body>
+    <div id="video">
+      <div class="background-glow"></div>
+
+      <div class="brand">PLOT<span>OF</span>TIME</div>
+      <div class="series-badge">MIND & HABITS</div>
+
+      <!-- SCENE 1: HOOK -->
+      <section class="scene active">
+        <div class="scene-inner">
+          <div class="eyebrow">THE PSYCHOLOGY OF STARTING</div>
+          <h1 class="headline">
+            The hardest<br />
+            part is <span class="gold">starting.</span>
+          </h1>
+          <p class="serif">Not finishing. Starting.</p>
+        </div>
+      </section>
+
+      <!-- SCENE 2: THE PROBLEM -->
+      <section class="scene">
+        <div class="scene-inner">
+          <div class="eyebrow">WHY WE PROCRASTINATE</div>
+          <h1 class="headline">
+            Your brain<br />
+            sees a <span class="coral">mountain.</span>
+          </h1>
+          <p class="description">
+            Even a small habit can feel exhausting<br />
+            when you think about the whole task.
+          </p>
+        </div>
+      </section>
+
+      <!-- SCENE 3: INTRODUCING THE RULE -->
+      <section class="scene">
+        <div class="scene-inner">
+          <div class="eyebrow">A SIMPLE SOLUTION</div>
+          <div class="rule-number">2</div>
+          <div class="rule-label">MINUTE RULE</div>
+          <p class="serif">Make starting ridiculously easy.</p>
+        </div>
+      </section>
+
+      <!-- SCENE 4: THE PRINCIPLE -->
+      <section class="scene">
+        <div class="scene-inner">
+          <div class="eyebrow">THE PRINCIPLE</div>
+          <h1 class="headline">
+            Make it take<br />
+            <span class="gold">less than</span>
+          </h1>
+          <div class="principle-card">
+            <p><strong>Two minutes</strong><br />to get started.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 5: EXAMPLES -->
+      <section class="scene">
+        <div class="scene-inner">
+          <div class="eyebrow">START SMALL</div>
+          <h1 class="headline" style="font-size: 76px">
+            Tiny <span class="teal">beginnings.</span>
+          </h1>
+          <div class="example">
+            <span class="example-icon">01</span> Read one page.
+          </div>
+          <div class="example">
+            <span class="example-icon">02</span> Put on your running shoes.
+          </div>
+          <div class="example">
+            <span class="example-icon">03</span> Write one sentence.
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 6: FRICTION WALL -->
+      <section class="scene">
+        <div class="scene-inner">
+          <div class="eyebrow">CHANGE YOUR MINDSET</div>
+          <div id="friction-card">
+            <h2 id="friction-title">
+              You're not trying<br />
+              to finish.
+            </h2>
+            <p id="friction-sub">You're training yourself to begin.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- SCENE 7: CLOSING -->
+      <section class="scene">
+        <div class="scene-inner">
+          <div class="eyebrow">YOUR NEXT STEP</div>
+          <h1 class="closing-title">
+            Make the<br />
+            <span class="gold">start smaller.</span>
+          </h1>
+          <div class="closing-line"></div>
+          <div class="closing-brand">PLOT<span>OF</span>TIME</div>
+          <p class="description">Small actions. Lasting change.</p>
+        </div>
+      </section>
+
+      <div id="caption-area">
+        <div id="caption"></div>
+      </div>
+
+      <div id="progress-track">
+        <div id="progress"></div>
+      </div>
+    </div>
+
+    <script>
+      /* 43-SECOND VISUAL TIMELINE */
+
+      const scenes = document.querySelectorAll(".scene");
+      const caption = document.getElementById("caption");
+      const progress = document.getElementById("progress");
+
+      const duration = 43000;
+
+      const timeline = [
+        {
+          start: 0,
+          end: 5500,
+          text: "The hardest part is starting.",
+        },
+        {
+          start: 5500,
+          end: 11500,
+          text: "Your brain sees a mountain. Even small habits feel exhausting.",
+        },
+        {
+          start: 11500,
+          end: 17500,
+          text: "That's where the two-minute rule comes in.",
+        },
+        {
+          start: 17500,
+          end: 23500,
+          text: "Make the habit take less than two minutes.",
+        },
+        {
+          start: 23500,
+          end: 30500,
+          text: "Read one page. Put on your shoes. Write one sentence.",
+        },
+        {
+          start: 30500,
+          end: 37500,
+          text: "You're not trying to finish. You're training yourself to begin.",
+        },
+        {
+          start: 37500,
+          end: 43000,
+          text: "Make the start smaller.",
+        },
+      ];
+
+      function updateVideo(time) {
+        const current = timeline.findIndex(
+          (item) => time >= item.start && time < item.end,
+        );
+
+        scenes.forEach((scene, index) => {
+          scene.classList.toggle("active", index === current);
+        });
+
+        if (current !== -1) {
+          caption.textContent = timeline[current].text;
+          caption.classList.add("visible");
+        } else {
+          caption.classList.remove("visible");
+        }
+
+        progress.style.width = Math.min((time / duration) * 100, 100) + "%";
+      }
+
+      /* Preview playback */
+
+      let startTime = null;
+
+      function animate(timestamp) {
+        if (startTime === null) startTime = timestamp;
+
+        const elapsed = timestamp - startTime;
+
+        if (elapsed <= duration) {
+          updateVideo(elapsed);
+          requestAnimationFrame(animate);
+        } else {
+          caption.classList.remove("visible");
+        }
+      }
+
+      requestAnimationFrame(animate);
+
+      /* Responsive preview scaling */
+
+      function scaleCanvas() {
+        const video = document.getElementById("video");
+        const scale = Math.min(
+          window.innerWidth / 1080,
+          window.innerHeight / 1920,
+        );
+
+        video.style.transform = `scale(${scale})`;
+      }
+
+      window.addEventListener("resize", scaleCanvas);
+      scaleCanvas();
+    </script>
+  </body>
+</html>
