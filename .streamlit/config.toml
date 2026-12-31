@@ -1,0 +1,17 @@
+[server]
+# only this computer can open the page
+address = "localhost"
+
+[client]
+# hides the Deploy button and developer menu
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"
+primaryColor = "#e8bd65"
+backgroundColor = "#101113"
+secondaryBackgroundColor = "#1b1d20"
+textColor = "#f5f2eb"

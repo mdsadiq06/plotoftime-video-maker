@@ -4,6 +4,7 @@ Run from the project folder:  python scr/auto.py
 Re-render an old draft:       python scr/auto.py drafts/FOLDER
 Needs GROQ_API_KEY=... in a file called .env in the project folder.
 Optional: GEMINI_API_KEY=... adds a second fact checker.
+Optional: TAVILY_API_KEY=... adds web sources (Wikipedia needs no key).
 """
 import csv
 import hashlib
@@ -17,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 import make_video
+import research
 
 ROOT = make_video.ROOT
 MODEL = "openai/gpt-oss-120b"
@@ -50,11 +52,13 @@ Rules:
   sense on first hearing. Explain cause and effect ("so", "because"). No riddle-like
   phrases or odd metaphors.
 - No exact numbers, hours or percentages unless they are textbook facts.
-- Scene 1 narration: at most 12 words. Open with a concrete question or surprising true
-  situation the viewer recognises. No greeting, no "have you ever wondered".
-- Scene 2 narration: at most 18 words. Raise the stakes and promise what they will learn;
-  keep the answer for scene 3 onward.
-- The hook must be honest: never exaggerate a fact to grab attention.
+- Scene 1 is the hook: one sentence, at most 9 words, that names the topic. Use a surprising
+  true fact, or a concrete question about something the viewer has felt or seen. For example
+  "Why do parks calm you?" No greeting, no "have you ever", "did you know" or "many people".
+- Scene 1 on screen: title + highlight say the same hook in as few words as possible.
+- Scene 2 narration: at most 14 words. Do not set the scene or repeat the hook. Add something
+  new and unexpected that makes the viewer need the answer, and keep the answer for scene 3.
+- The hook must be honest: never exaggerate a fact to grab attention, and the video must answer it.
 - 75 to 95 narration words in total across seven scenes. One or two short sentences each.
 - Scene 5 narration must say all three items out loud, so they can be read on screen.
 - Screen text matches what the voice is saying in that scene, using its key words.
@@ -75,7 +79,11 @@ Return only JSON in this shape, respecting the maximum characters:
  "hashtags": ["exactly 10 relevant hashtags, the 5 most specific first"],
  "scenes": [SCENE_SHAPES]}
 Every scene has "eyebrow" (max 30) and "narration" (one or two sentences).
-Scene 5 also has "items": exactly three strings (max 30 each)."""
+Scene 5 also has "items": exactly three strings (max 30 each).
+Scene 4 also has "visual": {"type": "...", "labels": [...]}, two or three labels of at most 16 characters.
+"swatches": only for colours, labels are plain colour names. "steps": stages that build up, like a habit.
+"route": places or things passing from one to the next, in the true order. "none" with empty labels
+when no graphic helps understanding. Labels must be words from the script, never numbers or new claims."""
 PROMPT = PROMPT.replace("SCENE_SHAPES", ", ".join(
     json.dumps({"eyebrow": 30, **shape, "narration": "text"}) for shape in SCENES))
 
@@ -94,6 +102,75 @@ def setting(name):
 
 def api_key():
     return setting("GROQ_API_KEY") or sys.exit(f"Add a line GROQ_API_KEY=your-key to {ROOT / '.env'}")
+
+
+# everything about a draft lives in content.json; the extra details are under "_meta"
+OLD_FILES = ("topic.txt", "sources.json", "sources.txt", "factcheck.txt", "checked.txt", "rendered.txt")
+
+
+def read_job(job):
+    """Returns (script, details). Drafts from before are tidied into one file."""
+    data = json.loads((job / "content.json").read_text(encoding="utf-8-sig"))
+    meta = data.pop("_meta", {})
+    old = [job / name for name in OLD_FILES if (job / name).exists()]
+    if old:
+        for name, key in (("topic.txt", "topic"), ("factcheck.txt", "report"),
+                          ("checked.txt", "checked"), ("rendered.txt", "rendered")):
+            if (job / name).exists():
+                meta.setdefault(key, (job / name).read_text(encoding="utf-8-sig").strip())
+        try:
+            if (job / "sources.json").exists():
+                meta.setdefault("sources", json.loads((job / "sources.json").read_text(encoding="utf-8")))
+        except ValueError:
+            pass
+        write_json(job, data, meta)
+        for path in old:
+            path.unlink()
+    return data, meta
+
+
+def write_json(job, data, meta):
+    (job / "content.json").write_text(json.dumps({**data, "_meta": meta}, indent=2, ensure_ascii=False),
+                                      encoding="utf-8")
+
+
+def read_meta(job):
+    try:
+        return read_job(job)[1]
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def write_data(job, data):
+    """Saves the words and keeps the details."""
+    write_json(job, {k: v for k, v in data.items() if k != "_meta"}, read_meta(job))
+
+
+def set_meta(job, **values):
+    data, meta = read_job(job)
+    write_json(job, data, {**meta, **values})
+
+
+def load_sources(job):
+    return read_meta(job).get("sources", [])
+
+
+def used_sources(meta):
+    """Only the sources a checker could quote from."""
+    sources = meta.get("sources", [])
+    return [sources[i] for i in meta.get("used", []) if i < len(sources)]
+
+
+def find_sources(topic, choice="auto"):
+    """Looks the topic up."""
+    print("Looking up sources...")
+    found = research.research(topic, setting("TAVILY_API_KEY"), ask, choice)
+    for problem in found["problems"]:
+        print(f"  {problem}")
+    if found["sources"]:
+        print(f"  {len(found['sources'])} source(s) from {research.NAMES[found['provider']]} "
+              f"({found['category']} topic)")
+    return found
 
 
 def ask_gemini(system, user):
@@ -124,15 +201,16 @@ def ask_gemini(system, user):
     return None, problem
 
 
-def second_opinion(data, rewrite):
+def second_opinion(data, rewrite, sources=()):
     """Returns (data, report lines) from Gemini."""
     if not setting("GEMINI_API_KEY"):
         return data, ["Second checker: off (no GEMINI_API_KEY in .env)."]
     print("Asking Gemini for a second opinion...")
-    result, problem = ask_gemini(REVIEW, json.dumps(data))
+    result, problem = ask_gemini(review_prompt(sources), review_input(data, sources))
     claims = result.get("claims") if isinstance(result, dict) else None
     if not isinstance(claims, list) or not claims or not all(isinstance(c, dict) for c in claims):
-        return data, [f"Second checker did NOT run ({problem or 'unreadable answer'}). Type c to retry."]
+        return data, [f"Second checker did NOT run ({problem or 'unreadable answer'}). Check again to retry."]
+    verify(claims, sources)
     flagged = [c for c in claims if c.get("verdict") != "fine"]
     if not flagged:
         return data, ["Gemini: no fact issues found."]
@@ -147,7 +225,7 @@ def second_opinion(data, rewrite):
 
 
 def ask(system, user):
-    body = {"model": MODEL, "reasoning_effort": "low", "max_completion_tokens": 3000,
+    body = {"model": MODEL, "reasoning_effort": "low", "max_completion_tokens": 4000,
             "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
     request = urllib.request.Request(
@@ -197,14 +275,27 @@ def check(data):
     else:
         for i, item in enumerate(items, 1):
             length(f"scene 5: item {i}", str(item).strip(), 30)
+    hook = str(scenes[0].get("narration", "")).strip()
+    if len(hook.split()) > 10:
+        warnings.append(f"scene 1: the hook is long ({len(hook.split())} words, aim for 9)")
+    if re.match(r"(have you|did you know|many people|in this video|today|let'?s|here'?s|imagine)\b", hook, re.I):
+        warnings.append("scene 1: the hook opens with a weak, common phrase")
+    opinion = str(scenes[5].get("opinion", "")).split()
+    if len(opinion) > 40:
+        errors.append("My take is far too long (aim for 20 words)")
+    elif len(opinion) > 25:
+        warnings.append(f"My take is a bit long ({len(opinion)} words, aim for 20)")
+    second = str(scenes[1].get("narration", ""))
+    if len(second.split()) > 17:
+        warnings.append(f"scene 2: too long to hold attention ({len(second.split())} words, aim for 14)")
     return errors, warnings
 
 
-def fix(data, topic):
+def fix(data, topic, sources=()):
     """Asks the AI to repair the draft. Keeps the old one if the answer is worse."""
     errors, warnings = check(data)
     new = ask(PROMPT, f"{topic}\n\nRewrite this draft. Fix every problem and count the characters: "
-                      f"{errors + warnings}\n{json.dumps(data)}")
+                      f"{errors + warnings}\n{json.dumps(data)}{research.evidence(sources)}")
     new_errors, new_warnings = check(new)
     better = (len(new_errors), len(new_warnings)) < (len(errors), len(warnings))
     return new if better else data
@@ -219,17 +310,66 @@ and rewrite in everyday words. Check every number with extra care.
 Then read all seven narrations aloud in order as one story. Rewrite any sentence that is
 awkward, vague, does not follow from the one before, or makes no sense on its own, and any
 on-screen heading that is not a natural phrase. These rewrites are not claims.
+Scene 1 is the hook: keep it at most 9 words, concrete and honest, naming the topic. If it is vague,
+rewrite it. Check the labels in "visual" like any other claim, including their order.
+A field called "opinion" is the creator's own view, clearly labelled. It is not a claim: never change
+it, and mark it "shaky" only if it states something as a fact that may be untrue.
 For each claim give the scene number it is in.
 Then correct the draft: soften shaky claims, remove or replace wrong ones. Change nothing else,
 keep the same JSON shape, seven scenes and similar lengths.
 Return only JSON: {"claims": [{"scene": 1, "claim": "...", "verdict": "fine", "reason": "short"}], "draft": {...}}"""
 
 
-def review_once(data):
-    result = ask(REVIEW, json.dumps(data))
+STRICT_REVIEW = """
+You are also given SOURCE TEXT. It is the only evidence allowed. A claim is "fine" only if the sources
+say it. For every "fine" claim add "source" (the number in square brackets) and "quote": 4 to 20 words
+copied exactly, letter for letter, from that source, showing the claim. Never paraphrase the quote.
+Anything added that the sources do not say, even if you believe it, is "shaky" with the reason
+"not in the sources". In the corrected draft, remove it or rewrite it close to the sources' wording."""
+
+STRICT_WRITE = """
+STRICT SOURCE RULE. You are given SOURCE TEXT. Every factual statement in narration, screen text, title
+and caption must come from it. Stay close to the source's own words, only made simpler. Add no fact,
+cause, number, comparison or explanation that is not there, and no metaphor that sounds like a fact.
+Scene 6 restates one idea from the sources. If the sources are thin, say less: 60 words is fine."""
+
+
+def review_prompt(sources):
+    return REVIEW + STRICT_REVIEW if sources else REVIEW
+
+
+def review_input(data, sources):
+    return json.dumps(data) + research.evidence(sources)
+
+
+def plain(text):
+    """Lower case, letters and numbers only, so punctuation cannot spoil a match."""
+    return " ".join(re.findall(r"[^\W_]+", str(text).lower()))
+
+
+def verify(claims, sources):
+    """A "fine" claim must quote words that really are in a source."""
+    if not sources:
+        return
+    texts = [f" {plain(s['text'])} " for s in sources]
+    for claim in claims:
+        if claim.get("verdict") != "fine":
+            continue
+        quote = plain(claim.get("quote", ""))
+        hits = [i for i, text in enumerate(texts) if len(quote.split()) >= 4 and f" {quote} " in text]
+        if hits:
+            claim["used"] = hits[0]
+        else:
+            claim["verdict"] = "shaky"
+            claim["reason"] = "no matching words found in the sources"
+
+
+def review_once(data, sources=()):
+    result = ask(review_prompt(sources), review_input(data, sources))
     claims = result.get("claims")
     if not isinstance(claims, list) or not claims or not all(isinstance(c, dict) for c in claims):
         return None, None
+    verify(claims, sources)
     return claims, result.get("draft")
 
 
@@ -239,21 +379,43 @@ def stamp(data):
     return hashlib.sha1(json.dumps(words, sort_keys=True).encode()).hexdigest()
 
 
+def get_opinion(data):
+    try:
+        return str(data["scenes"][5].get("opinion", "")).strip()
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
+
+
+def keep_opinion(data, opinion):
+    """The checkers must not change the creator's own words."""
+    try:
+        if opinion:
+            data["scenes"][5]["opinion"] = opinion
+        else:
+            data["scenes"][5].pop("opinion", None)
+    except (KeyError, IndexError, TypeError, AttributeError):
+        pass
+    return data
+
+
 def fact_check(data, job, rewrite=True):
     """Second AI pass. rewrite=False only reports, so your own edits are kept."""
     print("Checking facts and wording...")
     changed = False
+    sources = load_sources(job)
+    opinion = get_opinion(data)
     try:
-        claims, draft = review_once(data)
+        claims, draft = review_once(data, sources)
         if (rewrite and claims and isinstance(draft, dict) and draft != data
                 and len(check(draft)[0]) <= len(check(data)[0])):
-            data, changed = draft, True
-            claims, _ = review_once(data)
+            data, changed = keep_opinion(draft, opinion), True
+            claims, _ = review_once(data, sources)
     except SystemExit as error:
         print(f"  {error}")
         claims = None
+    used = sorted({c["used"] for c in claims or [] if "used" in c})
     if claims is None:
-        report = ["The check did NOT run. Type c to try again."]
+        report = ["The check did NOT run. Check again to retry."]
     else:
         flagged = [c for c in claims if c.get("verdict") != "fine"]
         report = ["(Some wording was rewritten by the checker.)"] if changed else []
@@ -263,13 +425,29 @@ def fact_check(data, job, rewrite=True):
                        for c in flagged]
         else:
             report.append("Groq: no fact issues found.")
-    data, extra = second_opinion(data, rewrite)
+        traced = [c for c in claims if "used" in c]
+        if traced:
+            report += ["", "Found in the sources:"]
+            report += [f'- scene {c.get("scene", "?")}: {c.get("claim")}\n    [{c["used"] + 1}] "{c.get("quote")}"'
+                       for c in traced]
+    data, extra = second_opinion(data, rewrite, sources)
+    data = keep_opinion(data, opinion)
     report += [""] + extra + ["(Both checkers are AI and can be wrong.)"]
-    (job / "factcheck.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
-    if claims is not None:
-        (job / "checked.txt").write_text(stamp(data), encoding="utf-8")
-    (job / "content.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    if not sources:
+        report.append("NO SOURCES: claims were checked from the AI's memory only.")
+    write_data(job, data)
+    set_meta(job, report="\n".join(report), used=used, checked=stamp(data) if claims is not None else "")
     return data
+
+
+def suggest_opinion(data):
+    """A starting point for "My take". The creator edits it into their own words."""
+    spoken = " ".join(str(s.get("narration", "")) for s in data.get("scenes", []))
+    answer = ask('Suggest one short personal reflection a video creator could say after this script: first '
+                 'person, at most 18 words, warm and relatable. No facts, numbers, claims or advice. If the '
+                 'topic is sensitive (health, trauma, politics, religion, tragedy), return an empty string. '
+                 'Return only JSON: {"opinion": "..."}', spoken)
+    return str(answer.get("opinion", "")).strip()
 
 
 def numbers(data):
@@ -297,8 +475,7 @@ def log_topic(job, title):
     rows = covered()
     if any(row[3] == job.name for row in rows):
         return
-    topic_file = job / "topic.txt"
-    topic = topic_file.read_text(encoding="utf-8").strip() if topic_file.exists() else title
+    topic = read_meta(job).get("topic") or title
     path = ROOT / "topics.csv"
     new = not path.exists()
     try:
@@ -311,6 +488,13 @@ def log_topic(job, title):
         print("Could not update topics.csv (close it in Excel).")
 
 
+def suggest_topics():
+    done = [row[1] for row in covered()]
+    return ask('Suggest five specific, accurate short-video topics about psychology or history. '
+               'Return only JSON: {"ideas": ["..."]}',
+               f"Surprise me. Avoid these, already made: {done[-40:]}").get("ideas", [])
+
+
 def choose_topic():
     done = [row[1] for row in covered()]
     topic = input("Topic (or press Enter for ideas): ").strip()
@@ -319,8 +503,7 @@ def choose_topic():
             if input("You already made this one. Make it again? y/n: ").strip().lower() != "y":
                 sys.exit("Stopped.")
         return topic
-    ideas = ask('Suggest five specific, accurate short-video topics about psychology or history. '
-                'Return only JSON: {"ideas": ["..."]}', f"Surprise me. Avoid these, already made: {done[-40:]}").get("ideas", [])
+    ideas = suggest_topics()
     for n, idea in enumerate(ideas, 1):
         print(f"  {n}. {idea}")
     pick = input("Number or your own topic: ").strip()
@@ -329,19 +512,23 @@ def choose_topic():
     return pick or sys.exit("No topic chosen.")
 
 
-def write_draft(topic):
+def write_draft(topic, choice="auto"):
+    name = re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")[:40] or "video"
+    job = ROOT / "drafts" / f"{time.strftime('%Y%m%d-%H%M')}-{name}"
+    sources = find_sources(topic, choice)["sources"]
     print("Writing the script...")
-    data = ask(PROMPT, topic)
+    system = PROMPT + (STRICT_WRITE if sources else "")
+    data = ask(system, topic + research.evidence(sources))
     for _ in range(2):
         if not any(check(data)):
             break
         print("Fixing the draft...")
-        data = fix(data, topic)
-    name = re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")[:40] or "video"
-    job = ROOT / "drafts" / f"{time.strftime('%Y%m%d-%H%M')}-{name}"
+        data = fix(data, topic, sources)
+    for scene in data.get("scenes", []) if isinstance(data.get("scenes"), list) else []:
+        if isinstance(scene, dict):
+            scene.pop("opinion", None)      # only the creator adds an opinion
     job.mkdir(parents=True, exist_ok=True)
-    (job / "topic.txt").write_text(topic, encoding="utf-8")
-    (job / "content.json").write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    write_json(job, data, {"topic": topic, "sources": sources})
     if not check(data)[0]:
         data = fact_check(data, job)
     return job
@@ -350,27 +537,28 @@ def write_draft(topic):
 def review(job):
     """Show the draft until it is approved. Returns the approved content."""
     path = job / "content.json"
-    checked = job / "checked.txt"
     tried = None
     while True:
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            data, meta = read_job(job)
             errors, _ = check(data)
         except json.JSONDecodeError as error:
-            data, errors = {}, [f"the file has a typing error: {error}"]
+            data, meta, errors = {}, {}, [f"the file has a typing error: {error}"]
         # check automatically when the words are new or were changed
         if not errors and stamp(data) != tried:
-            if not checked.exists() or checked.read_text(encoding="utf-8") != stamp(data):
-                data = fact_check(data, job, rewrite=not checked.exists())
+            if meta.get("checked") != stamp(data):
+                data = fact_check(data, job, rewrite="checked" not in meta)
+                meta = read_meta(job)
                 errors, _ = check(data)
             tried = stamp(data)
         make_video.no_repeats([x for x in data.get("scenes", []) if isinstance(x, dict)])
         print(f"\n--- {data.get('title', '')} ---")
         for n, scene in enumerate(data.get("scenes", []), 1):
             print(f"{n}. {scene.get('narration', '')}")
-        report = job / "factcheck.txt"
-        if report.exists() and not errors:
-            print("\n" + report.read_text(encoding="utf-8").rstrip())
+            if scene.get("opinion"):
+                print(f"   My take: {scene['opinion']}")
+        if meta.get("report") and not errors:
+            print("\n" + meta["report"])
         if numbers(data):
             print("\nCHECK THESE NUMBERS YOURSELF:")
             print("\n".join(numbers(data)))
@@ -382,17 +570,18 @@ def review(job):
             sys.exit("Stopped. The draft is saved.")
         if answer == "f" and data:
             print("Fixing the draft...")
-            data = fix(data, data.get("title", job.name))
-            path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
-            (job / "factcheck.txt").unlink(missing_ok=True)
-            checked.unlink(missing_ok=True)
+            opinion = get_opinion(data)
+            data = keep_opinion(fix(data, data.get("title", job.name), load_sources(job)), opinion)
+            write_data(job, data)
+            set_meta(job, report="", checked="")
+            tried = None
         elif answer == "c" and data:
             fact_check(data, job, rewrite=False)
         elif answer == "":
             if not errors:
                 # read again in case the file was edited just now
                 try:
-                    data = json.loads(path.read_text(encoding="utf-8-sig"))
+                    data = read_job(job)[0]
                     if not check(data)[0]:
                         if stamp(data) == tried:
                             return data
@@ -406,10 +595,15 @@ def review(job):
 def write_caption(job, data):
     tags = list(dict.fromkeys("#" + str(t).strip().lstrip("#").replace(" ", "")
                               for t in data.get("hashtags", []) if str(t).strip("# ")))
+    used = used_sources(read_meta(job))
+    links = "".join(f"\n{s['title']}\n{s['url']}" for s in used)
+    links = f"\n\nSources:{links}" if used else ""
+    names = ", ".join(dict.fromkeys(make_video.site_name(s["url"]) for s in used))
+    names = f"\n\nSources: {names}" if used else ""
     text = f"{data['title']}\n\n{data['caption']}"
     (job / "caption.txt").write_text(
-        f"===== YOUTUBE =====\n{text}\n\n{' '.join(tags)}\n\n"
-        f"===== INSTAGRAM (5 hashtags max) =====\n{data['caption']}\n\n{' '.join(tags[:5])}\n",
+        f"===== YOUTUBE =====\n{text}{links}\n\n{' '.join(tags)}\n\n"
+        f"===== INSTAGRAM (5 hashtags max) =====\n{data['caption']}{names}\n\n{' '.join(tags[:5])}\n",
         encoding="utf-8")
 
 

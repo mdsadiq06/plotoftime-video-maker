@@ -17,6 +17,9 @@ import sys
 import time
 import wave
 from pathlib import Path
+from urllib.parse import urlparse
+
+import visuals
 
 VOICE = "en-US-AndrewMultilingualNeural"   # female: en-US-AvaMultilingualNeural
 RATE = "+6%"             # higher = faster
@@ -25,6 +28,8 @@ MUSIC_VOLUME = 0.14    # 0 = no music, higher = louder
 COVER_TITLE = "The 2-Minute Rule"   # thumbnail title when there is no content.json
 COVER_SECONDS = 0.1    # how long the thumbnail shows at the start of the video
 FPS = 30
+HOOK_GAP = 0.2       # shorter pause after the hook
+BACKGROUND = "moving"   # "moving", "still" or "off"
 LEAD = 0.15            # part of the pause that comes before the voice
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,31 +55,23 @@ body { display:block !important; overflow:hidden; }
 #caption { font-size:44px !important; }
 .serif { font-size:74px !important; }
 .headline .teal { color:var(--gold) !important; }
-/* old scene fades out first, then the new one comes in: no overlapping text */
-.scene { transition:opacity .25s ease, visibility .25s !important; }
-.scene.active { transition-delay:.25s !important; animation:drift 14s linear both; }
-@keyframes drift { to { transform:scale(1.08) } }
-/* a different entrance for each scene; scene 1 is visible from its first frame */
-section.scene:first-of-type { transition:none !important; }
-section.scene.active:nth-of-type(1) .scene-inner { animation:punch .6s ease-out both !important; }
-section.scene.active:nth-of-type(1) .serif { animation:fromBelow .5s 1.2s ease both; }
-section.scene.active:nth-of-type(2) .headline { animation:fromLeft .5s ease both; }
-section.scene.active:nth-of-type(2) .description { animation:fromRight .5s 1.4s ease both; }
-section.scene.active:nth-of-type(3) .rule-number { animation:pop .7s ease both; }
-section.scene.active:nth-of-type(4) .principle-card { animation:fromRight .6s .4s ease both; }
-section.scene.active:nth-of-type(6) #friction-card { animation:pop .6s ease both; }
-@keyframes punch { from { transform:scale(1.18) } to { transform:scale(1) } }
-@keyframes fromBelow { from { opacity:0; transform:translateY(60px) } }
-@keyframes fromLeft { from { opacity:0; transform:translateX(-400px) } }
-@keyframes fromRight { from { opacity:0; transform:translateX(400px) } }
-@keyframes pop { 0% { opacity:0; transform:scale(.3) } 70% { transform:scale(1.12) } 100% { opacity:1; transform:scale(1) } }
 """
 
 # Moves every CSS animation to the exact time of the frame being captured
 FRAME_JS = """([t, total, captions]) => {
   updateVideo(t);
+  if (window.__bg) window.__bg(t);
+  const src = document.getElementById('sourceline');
+  if (src) src.style.opacity = Math.min(Math.max((t - Number(src.dataset.from)) / 300, 0), 1);
   const c = captions.filter(x => x[0] <= t).pop();
-  if (c) document.getElementById('caption').textContent = c[1];
+  const box = document.getElementById('caption');
+  if (c) {
+    box.textContent = c[1];
+    const k = c === captions[0] ? 1 : Math.min(Math.max((t - c[0]) / 160, 0), 1);   // each piece eases in
+    box.style.transition = 'none';
+    box.style.opacity = 0.35 + 0.65 * k;
+    box.style.transform = 'translateY(' + 14 * (1 - k) * (1 - k) + 'px)';
+  }
   document.getElementById('progress').style.width = (100 * t / total) + '%';
   window.__seen = window.__seen || new Map();
   document.body.offsetHeight;
@@ -252,6 +249,16 @@ def no_repeats(scenes):
         scene["title"], scene["highlight"] = title, highlight
 
 
+SITES = {"wikipedia.org": "Wikipedia", "britannica.com": "Britannica", "apa.org": "APA",
+         "nih.gov": "NIH", "psychologytoday.com": "Psychology Today"}
+
+
+def site_name(url):
+    host = urlparse(str(url)).netloc.lower().removeprefix("www.")
+    return next((name for domain, name in SITES.items()
+                 if host == domain or host.endswith("." + domain)), host)
+
+
 def preflight():
     """Stops before any work if something is missing."""
     missing = [f"{tool} not found (winget install Gyan.FFmpeg, then reopen VS Code)"
@@ -282,6 +289,9 @@ def main(job=None):
         sys.exit(f"Put your HTML file here: {html}")
     if content:
         lines = [scene["narration"].strip() for scene in content["scenes"]]
+        opinion = str(content["scenes"][5].get("opinion", "")).strip()
+        if opinion:      # said after scene 6, and labelled as the creator's view
+            lines[5] += f" My take: {opinion}"
     else:
         lines = [l.strip() for l in (ASSETS / "script.txt").read_text(encoding="utf-8-sig").splitlines()
                  if l.strip()]
@@ -313,7 +323,7 @@ def main(job=None):
     # 2. Scene timing follows the voice
     lengths = [round((d + GAP) * FPS) / FPS for _, d in clips]
     lengths[4] = max(lengths[4], 3.6)   # time for all three examples to appear
-    lengths[0] += COVER_SECONDS
+    lengths[0] += COVER_SECONDS - (GAP - HOOK_GAP)
     total = sum(lengths)
     timeline, start = [], 0.0
     for line, length in zip(lines, lengths):
@@ -378,6 +388,20 @@ def main(job=None):
                     page.evaluate("([i, s]) => document.querySelectorAll('.example')[i]"
                                   ".style.setProperty('animation-delay', s + 's', 'important')",
                                   [i, round(max(wait - 0.2, 0), 2)])
+        page.add_style_tag(content=visuals.CSS)
+        if content:
+            page.evaluate(visuals.GRAPHIC_JS, content["scenes"][3].get("visual"))
+            page.evaluate(visuals.WORDS_JS)
+            meta = content.get("_meta", {})
+            sources = meta.get("sources", [])
+            names = list(dict.fromkeys(site_name(sources[i]["url"]) for i in meta.get("used", [])
+                                       if i < len(sources)))[:3]
+            if names:      # from the first factual scene onwards
+                page.evaluate(visuals.SOURCE_JS, [", ".join(names), timeline[2]["start"]])
+            if opinion:
+                at = lines[5].rfind("My take:") / len(lines[5])
+                page.evaluate(visuals.OPINION_JS, [opinion, round(max(LEAD + clips[5][1] * at - 0.2, 0), 2)])
+        page.evaluate(visuals.BACKGROUND_JS, BACKGROUND)
         page.evaluate("t => timeline.splice(0, timeline.length, ...t)", timeline)
         page.evaluate("() => document.fonts.ready.then(() => true)")
         title = content["title"] if content else COVER_TITLE
@@ -401,4 +425,4 @@ def main(job=None):
 
 
 if __name__ == "__main__":
-    main()
+    main(Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else None)
